@@ -1,0 +1,413 @@
+<?xml version="1.0" encoding="utf-8"?>
+<roblox version="4">
+<Item class="DataModel" referent="RBX0">
+<Properties><string name="Name">Seed Storm</string></Properties>
+<Item class="Folder" referent="RBX742960393384"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="RBX803857278049"><Properties><string name="Name">SeedStormServer</string><ProtectedString name="Source"><![CDATA[-- SEED STORM: Server game systems
+-- Admin permission is checked on the SERVER. Only UserId 5552252187 is authorized.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Debris = game:GetService("Debris")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+
+local ADMIN_USER_ID = 5552252187
+local THROW_COOLDOWN = 1.0
+local MAX_THROW_DISTANCE = 95
+
+local remotes = Instance.new("Folder")
+remotes.Name = "SeedStormRemotes"
+remotes.Parent = ReplicatedStorage
+
+local throwEvent = Instance.new("RemoteEvent")
+throwEvent.Name = "ThrowSeed"
+throwEvent.Parent = remotes
+
+local adminEvent = Instance.new("RemoteEvent")
+adminEvent.Name = "AdminCommand"
+adminEvent.Parent = remotes
+
+local notifyEvent = Instance.new("RemoteEvent")
+notifyEvent.Name = "Notify"
+notifyEvent.Parent = remotes
+
+local lastThrow = {}
+local world = Instance.new("Folder")
+world.Name = "SeedStormWorld"
+world.Parent = workspace
+
+local function part(parent, name, size, cf, color, material)
+    local p = Instance.new("Part")
+    p.Name, p.Size, p.CFrame = name, size, cf
+    p.Anchored = true
+    p.TopSurface, p.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+    p.Color = color or Color3.fromRGB(80, 150, 80)
+    p.Material = material or Enum.Material.Grass
+    p.Parent = parent
+    return p
+end
+
+local function billboard(parent, text, color)
+    local gui = Instance.new("BillboardGui")
+    gui.Size = UDim2.fromOffset(180, 48)
+    gui.StudsOffset = Vector3.new(0, 3, 0)
+    gui.AlwaysOnTop = true
+    gui.Parent = parent
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.fromScale(1, 1)
+    label.BackgroundTransparency = 1
+    label.Text = text
+    label.TextColor3 = color or Color3.new(1,1,1)
+    label.TextStrokeTransparency = 0.25
+    label.Font = Enum.Font.GothamBold
+    label.TextScaled = true
+    label.Parent = gui
+end
+
+-- Arena and lobby
+part(world, "MainIsland", Vector3.new(230, 5, 230), CFrame.new(0, -3, 0), Color3.fromRGB(78, 150, 83), Enum.Material.Grass)
+part(world, "Lobby", Vector3.new(54, 3, 34), CFrame.new(0, 1, -125), Color3.fromRGB(95, 190, 115), Enum.Material.SmoothPlastic)
+part(world, "LobbyPath", Vector3.new(16, 1, 40), CFrame.new(0, -0.5, -95), Color3.fromRGB(190, 166, 115), Enum.Material.Ground)
+for x = -100, 100, 40 do
+    for z = -90, 90, 45 do
+        if math.abs(x) + math.abs(z) > 65 then
+            local trunk = part(world, "TreeTrunk", Vector3.new(3, 12, 3), CFrame.new(x, 5, z), Color3.fromRGB(105, 69, 40), Enum.Material.Wood)
+            local crown = part(world, "TreeCanopy", Vector3.new(13, 13, 13), CFrame.new(x, 13, z), Color3.fromRGB(42, 130, 67), Enum.Material.Grass)
+            crown.Shape = Enum.PartType.Ball
+        end
+    end
+end
+for i, pos in ipairs({Vector3.new(-65,0,-40), Vector3.new(65,0,-40), Vector3.new(-65,0,45), Vector3.new(65,0,45)}) do
+    local pad = part(world, "SeedPatch"..i, Vector3.new(24, 1, 24), CFrame.new(pos.X, -0.2, pos.Z), Color3.fromRGB(111, 77, 48), Enum.Material.Ground)
+    billboard(pad, "GROW ZONE", Color3.fromRGB(255, 232, 150))
+end
+local sign = part(world, "WelcomeSign", Vector3.new(26, 10, 1), CFrame.new(0, 8, -142), Color3.fromRGB(40, 91, 58), Enum.Material.Wood)
+billboard(sign, "SEED STORM  •  THROW, GROW, COLLECT!", Color3.fromRGB(190,255,170))
+
+Lighting.ClockTime = 14
+Lighting.Brightness = 2
+Lighting.Ambient = Color3.fromRGB(130, 145, 130)
+Lighting.OutdoorAmbient = Color3.fromRGB(155, 170, 155)
+
+local function makeSeed(position, owner)
+    local seed = Instance.new("Part")
+    seed.Name = "ThrownSeed"
+    seed.Shape = Enum.PartType.Ball
+    seed.Size = Vector3.new(1.2, 1.2, 1.2)
+    seed.Material = Enum.Material.Neon
+    seed.Color = Color3.fromRGB(255, 210, 70)
+    seed.CanCollide = false
+    seed.CFrame = CFrame.new(position)
+    seed.Parent = workspace
+    seed:SetAttribute("OwnerUserId", owner.UserId)
+    local glow = Instance.new("PointLight")
+    glow.Color = seed.Color
+    glow.Range = 9
+    glow.Brightness = 1.5
+    glow.Parent = seed
+    local a0 = Instance.new("Attachment", seed)
+    local a1 = Instance.new("Attachment", seed)
+    a1.Position = Vector3.new(0, -0.45, 0)
+    local trail = Instance.new("Trail")
+    trail.Attachment0, trail.Attachment1 = a0, a1
+    trail.Lifetime = 0.25
+    trail.Color = ColorSequence.new(seed.Color, Color3.fromRGB(120,255,130))
+    trail.Parent = seed
+    return seed
+end
+
+local function growPlant(position, player)
+    local plant = Instance.new("Model")
+    plant.Name = "GrownBloom"
+    plant.Parent = world
+    local stem = Instance.new("Part")
+    stem.Name = "Stem"
+    stem.Size = Vector3.new(0.7, 5, 0.7)
+    stem.Anchored = true
+    stem.Color = Color3.fromRGB(55, 155, 70)
+    stem.Material = Enum.Material.Grass
+    stem.CFrame = CFrame.new(position + Vector3.new(0, 2.5, 0))
+    stem.Parent = plant
+    local flower = Instance.new("Part")
+    flower.Name = "GlowBloom"
+    flower.Shape = Enum.PartType.Ball
+    flower.Size = Vector3.new(4, 4, 4)
+    flower.Anchored = true
+    flower.Material = Enum.Material.Neon
+    flower.Color = Color3.fromRGB(math.random(100,255), math.random(130,255), math.random(100,255))
+    flower.CFrame = CFrame.new(position + Vector3.new(0, 6, 0))
+    flower.Parent = plant
+    local light = Instance.new("PointLight")
+    light.Color, light.Range, light.Brightness = flower.Color, 15, 1.6
+    light.Parent = flower
+    billboard(flower, "+25 BLOOM COINS", Color3.fromRGB(255,255,170))
+    local prompt = Instance.new("ProximityPrompt")
+    prompt.ActionText = "Collect"
+    prompt.ObjectText = "Magic Bloom"
+    prompt.HoldDuration = 0.35
+    prompt.MaxActivationDistance = 12
+    prompt.Parent = flower
+    prompt.Triggered:Connect(function(collector)
+        if plant.Parent then
+            local stats = collector:FindFirstChild("leaderstats")
+            if stats then stats.Coins.Value += 25 end
+            notifyEvent:FireClient(collector, "+25 coins! Bloom collected.")
+            plant:Destroy()
+        end
+    end)
+    Debris:AddItem(plant, 90)
+end
+
+local function launch(player, target)
+    if typeof(target) ~= "Vector3" then return end
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    if (target - root.Position).Magnitude > MAX_THROW_DISTANCE then
+        target = root.Position + root.CFrame.LookVector * MAX_THROW_DISTANCE
+    end
+    local seed = makeSeed(root.Position + Vector3.new(0, 2, 0) + root.CFrame.LookVector * 2, player)
+    local direction = (target - seed.Position)
+    if direction.Magnitude < 2 then direction = root.CFrame.LookVector * 35 end
+    seed.AssemblyLinearVelocity = direction.Unit * 68 + Vector3.new(0, 24, 0)
+    seed.AssemblyAngularVelocity = Vector3.new(7, 9, 5)
+    local planted = false
+    seed.Touched:Connect(function(hit)
+        if planted or not seed.Parent then return end
+        if hit:IsDescendantOf(character) then return end
+        if hit:IsA("Terrain") or hit.CanCollide then
+            planted = true
+            local pos = seed.Position
+            seed:Destroy()
+            growPlant(Vector3.new(pos.X, 0, pos.Z), player)
+        end
+    end)
+    Debris:AddItem(seed, 5)
+end
+
+throwEvent.OnServerEvent:Connect(function(player, target)
+    local now = os.clock()
+    if lastThrow[player] and now - lastThrow[player] < THROW_COOLDOWN then return end
+    lastThrow[player] = now
+    launch(player, target)
+end)
+
+local function adminReply(player, message)
+    notifyEvent:FireClient(player, "[ADMIN] "..message)
+end
+
+adminEvent.OnServerEvent:Connect(function(player, command, value)
+    if player.UserId ~= ADMIN_USER_ID then
+        warn(player.Name.." attempted to use admin controls.")
+        return
+    end
+    local stats = player:FindFirstChild("leaderstats")
+    if command == "coins" then
+        local amount = math.clamp(tonumber(value) or 100, 1, 100000)
+        if stats then stats.Coins.Value += amount end
+        adminReply(player, "Added "..amount.." coins.")
+    elseif command == "seeds" then
+        local amount = math.clamp(tonumber(value) or 10, 1, 500)
+        if stats then stats.Seeds.Value += amount end
+        adminReply(player, "Added "..amount.." seeds.")
+    elseif command == "grow" then
+        local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+        if root then growPlant(root.Position + root.CFrame.LookVector * 8, player) end
+        adminReply(player, "Spawned a bloom.")
+    elseif command == "day" then
+        Lighting.ClockTime = 14
+        adminReply(player, "Set daytime.")
+    elseif command == "night" then
+        Lighting.ClockTime = 0
+        adminReply(player, "Set nighttime.")
+    elseif command == "announce" then
+        local msg = tostring(value or "Hello, Seed Storm!")
+        msg = string.sub(msg, 1, 120)
+        for _, plr in ipairs(Players:GetPlayers()) do notifyEvent:FireClient(plr, "[SERVER] "..msg) end
+        adminReply(player, "Announcement sent.")
+    end
+end)
+
+Players.PlayerAdded:Connect(function(player)
+    local stats = Instance.new("Folder")
+    stats.Name = "leaderstats"
+    stats.Parent = player
+    local coins = Instance.new("IntValue")
+    coins.Name, coins.Value, coins.Parent = "Coins", 0, stats
+    local seeds = Instance.new("IntValue")
+    seeds.Name, seeds.Value, seeds.Parent = "Seeds", 25, stats
+    player.CharacterAdded:Connect(function(character)
+        local root = character:WaitForChild("HumanoidRootPart", 10)
+        if root then
+            task.wait(0.5)
+            notifyEvent:FireClient(player, "Welcome to Seed Storm! Aim and tap THROW to plant magic blooms.")
+        end
+    end)
+end)
+Players.PlayerRemoving:Connect(function(player) lastThrow[player] = nil end)
+]]></ProtectedString></Properties></Item></Item>
+<Item class="Folder" referent="RBX251403725186"><Properties><string name="Name">StarterPlayer</string></Properties><Item class="Folder" referent="RBX486959041572"><Properties><string name="Name">StarterPlayerScripts</string></Properties><Item class="LocalScript" referent="RBX531929410088"><Properties><string name="Name">SeedStormClient</string><ProtectedString name="Source"><![CDATA[-- SEED STORM: Mobile + desktop controls
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+local remotes = ReplicatedStorage:WaitForChild("SeedStormRemotes")
+local throwEvent = remotes:WaitForChild("ThrowSeed")
+local adminEvent = remotes:WaitForChild("AdminCommand")
+local notifyEvent = remotes:WaitForChild("Notify")
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "SeedStormHUD"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local function makeButton(name, text, pos, size, color)
+    local b = Instance.new("TextButton")
+    b.Name, b.Text = name, text
+    b.Position, b.Size = pos, size
+    b.BackgroundColor3 = color
+    b.TextColor3 = Color3.new(1,1,1)
+    b.Font = Enum.Font.GothamBold
+    b.TextScaled = true
+    b.AutoButtonColor = true
+    b.Parent = gui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 14)
+    corner.Parent = b
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(220,255,190)
+    stroke.Thickness = 2
+    stroke.Parent = b
+    return b
+end
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.fromOffset(260, 42)
+title.Position = UDim2.new(0, 14, 0, 14)
+title.BackgroundColor3 = Color3.fromRGB(34, 88, 52)
+title.Text = "🌱 SEED STORM"
+title.TextColor3 = Color3.new(1,1,1)
+title.Font = Enum.Font.GothamBlack
+title.TextScaled = true
+title.Parent = gui
+Instance.new("UICorner", title).CornerRadius = UDim.new(0, 12)
+
+local hint = Instance.new("TextLabel")
+hint.Size = UDim2.fromOffset(280, 28)
+hint.Position = UDim2.new(0, 14, 0, 60)
+hint.BackgroundTransparency = 1
+hint.Text = "Aim with your camera • Tap THROW"
+hint.TextColor3 = Color3.new(1,1,1)
+hint.TextStrokeTransparency = 0.3
+hint.Font = Enum.Font.Gotham
+hint.TextScaled = true
+hint.Parent = gui
+
+local throwButton = makeButton("ThrowButton", "🌰 THROW", UDim2.new(1,-172,1,-145), UDim2.fromOffset(150,88), Color3.fromRGB(224,143,42))
+local message = Instance.new("TextLabel")
+message.Size = UDim2.new(0.8,0,0,42)
+message.Position = UDim2.new(0.1,0,0,110)
+message.BackgroundColor3 = Color3.fromRGB(35,65,43)
+message.BackgroundTransparency = 0.15
+message.TextColor3 = Color3.new(1,1,1)
+message.TextScaled = true
+message.Font = Enum.Font.GothamBold
+message.Visible = false
+message.Parent = gui
+Instance.new("UICorner", message).CornerRadius = UDim.new(0,10)
+
+local function aimPoint()
+    local camera = workspace.CurrentCamera
+    local origin = camera.CFrame.Position
+    local direction = camera.CFrame.LookVector * 85
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    if player.Character then params.FilterDescendantsInstances = {player.Character} end
+    local result = workspace:Raycast(origin, direction, params)
+    return result and result.Position or (origin + direction)
+end
+local function throw()
+    throwEvent:FireServer(aimPoint())
+end
+throwButton.Activated:Connect(throw)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == Enum.KeyCode.F or input.KeyCode == Enum.KeyCode.ButtonR2 then throw() end
+end)
+
+notifyEvent.OnClientEvent:Connect(function(text)
+    message.Text = tostring(text)
+    message.Visible = true
+    task.delay(3, function() message.Visible = false end)
+end)
+
+-- Admin UI is hidden for everyone except the configured account.
+if player.UserId == 5552252187 then
+    local adminOpen = makeButton("AdminOpen", "⚙ ADMIN", UDim2.new(0,14,1,-68), UDim2.fromOffset(120,44), Color3.fromRGB(115,65,155))
+    local panel = Instance.new("Frame")
+    panel.Name = "AdminPanel"
+    panel.Size = UDim2.fromOffset(300, 300)
+    panel.Position = UDim2.new(0,14,0.5,-150)
+    panel.BackgroundColor3 = Color3.fromRGB(30,38,48)
+    panel.Visible = false
+    panel.Parent = gui
+    Instance.new("UICorner", panel).CornerRadius = UDim.new(0,14)
+    local header = Instance.new("TextLabel")
+    header.Size = UDim2.new(1,0,0,40)
+    header.BackgroundColor3 = Color3.fromRGB(91,57,126)
+    header.Text = "SEED STORM • ADMIN"
+    header.TextColor3 = Color3.new(1,1,1)
+    header.Font = Enum.Font.GothamBold
+    header.TextScaled = true
+    header.Parent = panel
+    local close = Instance.new("TextButton")
+    close.Size = UDim2.fromOffset(36,32)
+    close.Position = UDim2.new(1,-40,0,4)
+    close.Text = "X"
+    close.Font = Enum.Font.GothamBold
+    close.TextScaled = true
+    close.Parent = panel
+    close.Activated:Connect(function() panel.Visible = false end)
+
+    local amount = Instance.new("TextBox")
+    amount.Size = UDim2.new(1,-24,0,36)
+    amount.Position = UDim2.fromOffset(12,52)
+    amount.PlaceholderText = "Amount (default values if blank)"
+    amount.Text = ""
+    amount.TextScaled = true
+    amount.Font = Enum.Font.Gotham
+    amount.Parent = panel
+    local announce = Instance.new("TextBox")
+    announce.Size = UDim2.new(1,-24,0,36)
+    announce.Position = UDim2.fromOffset(12,94)
+    announce.PlaceholderText = "Announcement text"
+    announce.Text = ""
+    announce.TextScaled = true
+    announce.Font = Enum.Font.Gotham
+    announce.Parent = panel
+    local function adminButton(text, y, command, valueSource)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(0.46,0,0,38)
+        b.Position = UDim2.new((y%2==0) and 0.04 or 0.51,0,0,140+math.floor(y/2)*44)
+        b.BackgroundColor3 = Color3.fromRGB(68,112,84)
+        b.TextColor3 = Color3.new(1,1,1)
+        b.Text = text
+        b.Font = Enum.Font.GothamBold
+        b.TextScaled = true
+        b.Parent = panel
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0,8)
+        b.Activated:Connect(function()
+            adminEvent:FireServer(command, valueSource == "announce" and announce.Text or amount.Text)
+        end)
+    end
+    adminButton("+ Coins",0,"coins")
+    adminButton("+ Seeds",1,"seeds")
+    adminButton("Grow Bloom",2,"grow")
+    adminButton("Daytime",3,"day")
+    adminButton("Night",4,"night")
+    adminButton("Announce",5,"announce","announce")
+    adminOpen.Activated:Connect(function() panel.Visible = not panel.Visible end)
+end
+]]></ProtectedString></Properties></Item></Item></Item>
+</Item>
+</roblox>
